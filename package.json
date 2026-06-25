@@ -1,9 +1,16 @@
 {
   "name": "@particle/tachyon-image",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Shared library for Particle Tachyon system images: operation-graph model, particle_image_v1 + Qualcomm manifest/rawprogram/patch XML round-trip, ed25519 signing, sparse/chunk decode, format expansion, manifest-first zip, and validation. Consumed by tachyon-composer, particle-cli, particle-tachyon-ota, and the cloud server.",
   "license": "UNLICENSED",
-  "private": true,
+  "private": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/particle-iot/particle-tachyon-image.git"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {

@@ -1,0 +1,68 @@
+name: Publish
+
+# Publishes @particle/tachyon-image to npm when a merge to main lands a new
+# version. Idempotent: if package.json's version is already on npm, it's a no-op,
+# so ordinary merges don't fail — only a version bump triggers a release.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write # create the v<version> tag + GitHub release
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish to npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+          cache: npm
+
+      - name: Install (clean)
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      - name: Publish if the version is new
+        id: publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          if npm view "@particle/tachyon-image@${VERSION}" version >/dev/null 2>&1; then
+            echo "@particle/tachyon-image@${VERSION} already published — nothing to do."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Publishing @particle/tachyon-image@${VERSION} ..."
+            npm publish --access public
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Tag + GitHub release
+        if: steps.publish.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.publish.outputs.version }}
+        run: |
+          set -euo pipefail
+          git tag "v${VERSION}"
+          git push origin "v${VERSION}"
+          gh release create "v${VERSION}" \
+            --title "v${VERSION}" \
+            --notes "Published \`@particle/tachyon-image@${VERSION}\` to npm."
