@@ -13,8 +13,8 @@ import { join } from 'node:path';
 import { parseImageManifestV1, edlOf } from '../manifest/imageManifestV1';
 import { parseRawProgram, parsePatch, type RawEntry, type PatchEntry } from '../xml/rawprogram';
 import { classify } from '../model/types';
-import { sha256, PayloadHasher } from '../hash';
-import { decodeSparse, isSparse } from '../sparse/decode';
+import { sha256, hashFileSync, peekFileSync, PayloadHasher } from '../hash';
+import { decodeSparse, SPARSE_MAGIC } from '../sparse/decode';
 import {
   PARTICLE_IMAGE_SCHEMA,
   type ParticleImageV1,
@@ -66,10 +66,16 @@ function partitionExtGuids(path: string): Map<string, { typeGuid?: string; sizeB
 function hashPayload(dir: string, filename: string): { sha256: string; payloadSha256: string; uncompressedSize: number } | undefined {
   const p = join(dir, filename);
   if (!existsSync(p) || !statSync(p).isFile()) return undefined;
-  const buf = readFileSync(p);
-  const ph = new PayloadHasher();
-  let expanded = 0;
-  if (isSparse(buf)) {
+
+  // Sparse files are compact on disk; raw images (e.g. a 9GB rootfs.ext4) can
+  // exceed the 2GiB Buffer limit, so hash those via chunked streaming.
+  const magic = peekFileSync(p, 4);
+  const sparse = magic.length === 4 && magic.readUInt32LE(0) === SPARSE_MAGIC;
+
+  if (sparse) {
+    const buf = readFileSync(p);
+    const ph = new PayloadHasher();
+    let expanded = 0;
     for (const op of decodeSparse(buf)) {
       if (op.kind === 'data') {
         ph.update(op.data);
@@ -79,11 +85,13 @@ function hashPayload(dir: string, filename: string): { sha256: string; payloadSh
         expanded += op.length;
       }
     }
-  } else {
-    ph.update(buf);
-    expanded = buf.length;
+    return { sha256: sha256(buf), payloadSha256: ph.digest(), uncompressedSize: expanded };
   }
-  return { sha256: sha256(buf), payloadSha256: ph.digest(), uncompressedSize: expanded };
+
+  // raw, uncompressed: the on-disk bytes ARE the expanded image, so the two
+  // hashes coincide.
+  const { sha256: h, size } = hashFileSync(p);
+  return { sha256: h, payloadSha256: h, uncompressedSize: size };
 }
 
 export function importFactoryDir(dir: string, opts: ImportOptions = {}): ParticleImageV1 {

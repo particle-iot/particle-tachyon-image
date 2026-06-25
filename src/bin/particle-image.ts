@@ -94,14 +94,18 @@ async function cmdValidate(args: ReturnType<typeof parseArgs>): Promise<number> 
 
   let manifest: ParticleImageV1;
   let zipEntryNames: string[] | undefined;
+  let requireHashes = true;
   if (statSync(target).isDirectory()) {
-    manifest = importFactoryDir(target, { hashPayloads: false });
+    // structural inspection by default (skip multi-GB hashing); --hash to be strict.
+    const doHash = !!args.hash;
+    manifest = importFactoryDir(target, { hashPayloads: doHash });
+    requireHashes = doHash;
   } else {
     manifest = await readManifestFromZip(target);
     zipEntryNames = (await listImageZip(target)).map((e) => e.name);
   }
 
-  const report = validateManifest(manifest, { publicKey, zipEntryNames });
+  const report = validateManifest(manifest, { publicKey, zipEntryNames, requireHashes });
   for (const c of report.checks) {
     console.log(`${c.ok ? 'PASS' : 'FAIL'}  ${c.name}`);
     for (const e of c.errors) console.log(`        - ${e}`);

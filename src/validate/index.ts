@@ -21,6 +21,8 @@ export interface ValidateOptions {
   publicKey?: string | Buffer | KeyObject;
   /** entry names in stored order (from listImageZip) to verify manifest-first. */
   zipEntryNames?: string[];
+  /** require payload_sha256 on program ops. Default true; false for a no-hash dir inspection. */
+  requireHashes?: boolean;
 }
 
 function check(name: string, fn: () => string[]): CheckResult {
@@ -111,10 +113,13 @@ export function validateManifest(m: ParticleImageV1, opts: ValidateOptions = {})
   checks.push(
     check('program-hashes', () => {
       const errs: string[] = [];
+      const requireHashes = opts.requireHashes !== false;
       for (const p of m.partitions) {
         for (const op of programOps(p)) {
           if (!op.source && !op.chunks) errs.push(`'${p.label}': program op has neither source nor chunks`);
-          if (op.source && !op.payload_sha256) errs.push(`'${p.label}': program op missing payload_sha256`);
+          if (requireHashes && op.source && !op.payload_sha256) {
+            errs.push(`'${p.label}': program op missing payload_sha256`);
+          }
         }
       }
       return errs;
