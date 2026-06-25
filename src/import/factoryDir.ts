@@ -124,43 +124,72 @@ export function importFactoryDir(dir: string, opts: ImportOptions = {}): Particl
     const lun = entries[0].physicalPartitionNumber;
     const { slot, role, group } = classify(label, lun);
     const ops: ManifestOp[] = [];
-    const programChunks: { source: string; startSector: number; numSectors: number; fileSectorOffset?: number; sparse?: boolean }[] = [];
+    // Program payload entries are kept as full RawEntry objects so single-source
+    // ops preserve their sector geometry verbatim (incl. expression start sectors);
+    // multi-chunk ops project down to ChunkRef.
+    const programEntries: RawEntry[] = [];
 
     for (const e of entries) {
       if (e.kind === 'erase') {
-        ops.push({ op: 'erase' });
+        ops.push({ op: 'erase', start_sector: e.startSector, num_partition_sectors: e.numPartitionSectors });
       } else if (e.kind === 'program') {
         if (label === 'PrimaryGPT' || label === 'BackupGPT') {
-          if (e.filename) ops.push({ op: 'gpt', which: label === 'PrimaryGPT' ? 'primary' : 'backup', source: e.filename });
+          if (e.filename) {
+            ops.push({
+              op: 'gpt',
+              which: label === 'PrimaryGPT' ? 'primary' : 'backup',
+              source: e.filename,
+              start_sector: e.startSector,
+              num_partition_sectors: e.numPartitionSectors,
+            });
+          }
         } else if (!e.filename) {
           // reserve only — no payload, nothing written
         } else if (ZERO_RE.test(e.filename)) {
-          ops.push({ op: 'zero', source: e.filename });
-        } else {
-          programChunks.push({
+          ops.push({
+            op: 'zero',
             source: e.filename,
-            startSector: typeof e.startSector === 'number' ? e.startSector : 0,
-            numSectors: typeof e.numPartitionSectors === 'number' ? e.numPartitionSectors : 0,
-            fileSectorOffset: e.fileSectorOffset,
-            sparse: e.sparse,
+            start_sector: e.startSector,
+            num_partition_sectors: e.numPartitionSectors,
+            file_sector_offset: e.fileSectorOffset,
           });
+        } else {
+          programEntries.push(e);
         }
       }
     }
 
-    if (programChunks.length === 1) {
-      const c = programChunks[0];
-      const op: ManifestOp = { op: 'program', source: c.source, sparse: c.sparse };
+    if (programEntries.length === 1) {
+      const e = programEntries[0];
+      const op: ManifestOp = {
+        op: 'program',
+        source: e.filename,
+        sparse: e.sparse,
+        start_sector: e.startSector,
+        num_partition_sectors: e.numPartitionSectors,
+        file_sector_offset: e.fileSectorOffset,
+        partofsingleimage: e.partofsingleimage,
+      };
       if (hashPayloadsFlag) {
-        const h = hashPayload(dir, c.source);
+        const h = hashPayload(dir, e.filename);
         if (h) Object.assign(op, { sha256: h.sha256, payload_sha256: h.payloadSha256, uncompressed_size: h.uncompressedSize });
       }
       ops.push(op);
-    } else if (programChunks.length > 1) {
-      ops.push({ op: 'program', chunks: programChunks });
+    } else if (programEntries.length > 1) {
+      ops.push({
+        op: 'program',
+        chunks: programEntries.map((e) => ({
+          source: e.filename,
+          startSector: typeof e.startSector === 'number' ? e.startSector : 0,
+          numSectors: typeof e.numPartitionSectors === 'number' ? e.numPartitionSectors : 0,
+          fileSectorOffset: e.fileSectorOffset,
+          sparse: e.sparse,
+          partofsingleimage: e.partofsingleimage,
+        })),
+      });
     }
 
-    const sm = signMap.get(`${label}`) ?? (programChunks[0] ? signMap.get(programChunks[0].source) : undefined);
+    const sm = signMap.get(`${label}`) ?? (programEntries[0] ? signMap.get(programEntries[0].filename) : undefined);
     const g = guids.get(label) ?? guids.get(label.replace(/_[ab]$/, ''));
     partitions.push({
       label,
@@ -176,35 +205,29 @@ export function importFactoryDir(dir: string, opts: ImportOptions = {}): Particl
     });
   }
 
-  // attach GPT-header patches per LUN to that LUN's PrimaryGPT partition
+  // attach all GPT-header patches to the PrimaryGPT partition, each carrying its
+  // own LUN (physicalPartitionNumber) so the rawprogram patch XML round-trips.
   if (patchEntries.length) {
-    const byLun = new Map<number, PatchEntry[]>();
-    for (const pe of patchEntries) {
-      const arr = byLun.get(pe.physicalPartitionNumber) ?? [];
-      arr.push(pe);
-      byLun.set(pe.physicalPartitionNumber, arr);
-    }
-    for (const [lun, patches] of byLun) {
-      const gptPart = partitions.find((p) => p.lun === lun && p.label === 'PrimaryGPT');
-      if (gptPart) {
-        gptPart.ops.push({
-          op: 'patch',
-          patches: patches.map((pe) => ({
-            startSector: pe.startSector,
-            byteOffset: pe.byteOffset,
-            sizeBytes: pe.sizeInBytes,
-            value: pe.value,
-            filename: pe.filename,
-            what: pe.what,
-          })),
-        });
-      }
+    const gptPart = partitions.find((p) => p.label === 'PrimaryGPT') ?? partitions.find((p) => p.role === 'gpt');
+    if (gptPart) {
+      gptPart.ops.push({
+        op: 'patch',
+        patches: patchEntries.map((pe) => ({
+          physicalPartitionNumber: pe.physicalPartitionNumber,
+          startSector: pe.startSector,
+          byteOffset: pe.byteOffset,
+          sizeBytes: pe.sizeInBytes,
+          value: pe.value,
+          filename: pe.filename,
+          what: pe.what,
+        })),
+      });
     }
   }
 
   const groups = buildGroups(partitions);
   const slotsPresent = Array.from(new Set(partitions.map((p) => p.slot).filter((s): s is Exclude<Slot, 'none'> => s === 'a' || s === 'b')));
-  const emittable: FormatKind[] = ['factory', 'ota-image', 'ota-boot'];
+  const emittable: FormatKind[] = ['factory', 'factory_blank', 'ota-image', 'ota-boot'];
 
   return {
     $schema: PARTICLE_IMAGE_SCHEMA,

@@ -3,7 +3,7 @@
  * particle-image — thin CLI over @particle/tachyon-image.
  *
  *   particle-image generate --factory-dir <dir> --out <zip>
- *       [--emit factory|ota-image|ota-boot] [--slot a|b] [--include-userdata]
+ *       [--emit factory|factory_blank|ota-image|ota-boot] [--slot a|b] [--include-userdata]
  *       [--sign-profile test|prod|none] [--key <ed25519-private.pem>]
  *
  *   particle-image validate <image.zip | factory-dir> [--public-key <pem>]

@@ -76,14 +76,25 @@ describe('importFactoryDir', () => {
     const sys = m.partitions.find((p) => p.label === 'system_a')!;
     expect(sys.role).toBe('system');
     expect(sys.slot).toBe('a');
-    expect(sys.ops[0]).toEqual({ op: 'erase' });
-    const prog = sys.ops.find((o) => o.op === 'program') as { op: 'program'; source?: string; payload_sha256?: string };
+    // erase now preserves its geometry so the rawprogram round-trips
+    expect(sys.ops[0]).toEqual({ op: 'erase', start_sector: 100, num_partition_sectors: 50 });
+    const prog = sys.ops.find((o) => o.op === 'program') as {
+      op: 'program';
+      source?: string;
+      payload_sha256?: string;
+      start_sector?: number;
+      num_partition_sectors?: number;
+    };
     expect(prog.source).toBe('system_a.img');
     expect(prog.payload_sha256).toBe(sha256(systemImg));
+    expect(prog.start_sector).toBe(100);
+    expect(prog.num_partition_sectors).toBe(2);
     expect(sys.type_guid).toBe('B921B045-1DF0-41C3-AF44-4C6F280D3FAE');
 
     const persist = m.partitions.find((p) => p.label === 'persist')!;
-    expect(persist.ops).toEqual([{ op: 'zero', source: 'zeros_1sector.bin' }]);
+    expect(persist.ops).toEqual([
+      { op: 'zero', source: 'zeros_1sector.bin', start_sector: 6, num_partition_sectors: 1, file_sector_offset: 0 },
+    ]);
 
     const gpt = m.partitions.find((p) => p.label === 'PrimaryGPT')!;
     expect(gpt.ops.some((o) => o.op === 'gpt')).toBe(true);

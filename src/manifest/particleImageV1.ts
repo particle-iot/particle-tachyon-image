@@ -14,11 +14,21 @@ import type {
   GptPatch,
   ChunkRef,
 } from '../model/types';
+import type { SectorValue } from '../xml/rawprogram';
 
 export const PARTICLE_IMAGE_SCHEMA =
   'https://linux-dist.particle.io/schema/particle_image_v1.json';
 
-/** Serialized form of a PartitionOp inside the manifest (camelCase preserved). */
+/**
+ * Serialized form of a PartitionOp inside the manifest (camelCase preserved).
+ *
+ * The geometry fields (start_sector / num_partition_sectors / file_sector_offset
+ * / partofsingleimage) are what make this manifest a LOSSLESS projection of the
+ * source rawprogram: a consumer can rebuild the exact rawprogram XML from the ops
+ * alone, without the device GPT or the original XML. Single-source program ops
+ * and erase/zero/gpt ops all carry them; multi-chunk program ops carry per-chunk
+ * geometry in `chunks` (ChunkRef) instead.
+ */
 export type ManifestOp =
   | {
       op: 'program';
@@ -28,12 +38,27 @@ export type ManifestOp =
       compression?: Compression;
       uncompressed_size?: number;
       file_sector_offset?: number;
+      start_sector?: SectorValue;
+      num_partition_sectors?: SectorValue;
+      partofsingleimage?: boolean;
       sha256?: string;
       payload_sha256?: string;
     }
-  | { op: 'erase' }
-  | { op: 'zero'; source?: string }
-  | { op: 'gpt'; which: 'primary' | 'backup'; source: string }
+  | { op: 'erase'; start_sector?: SectorValue; num_partition_sectors?: SectorValue }
+  | {
+      op: 'zero';
+      source?: string;
+      start_sector?: SectorValue;
+      num_partition_sectors?: SectorValue;
+      file_sector_offset?: number;
+    }
+  | {
+      op: 'gpt';
+      which: 'primary' | 'backup';
+      source: string;
+      start_sector?: SectorValue;
+      num_partition_sectors?: SectorValue;
+    }
   | { op: 'patch'; patches: GptPatch[] };
 
 export interface ManifestPartition {
