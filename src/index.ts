@@ -10,3 +10,4 @@ export * from './format/expand';
 export * from './zip';
 export * from './validate';
 export * from './import/factoryDir';
+export * as slots from './slots';
