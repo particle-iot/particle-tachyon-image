@@ -1,0 +1,232 @@
+/**
+ * Import a built factory tree (the directory `make_factory_img.sh` produces, or
+ * the unpacked factory zip) into a particle_image_v1 manifest.
+ *
+ * It reads the legacy image_manifest_v1 (manifest.json) for the EDL block, parses
+ * every rawprogram/patch XML into the operation graph, enriches partitions from
+ * partition_ext.xml (type GUID, size) and image-map.tsv (signed/image-id), and
+ * hashes payload files that are present. The result is the single source of truth
+ * the emitter writes into the manifest-first zip.
+ */
+import { readFileSync, existsSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseImageManifestV1, edlOf } from '../manifest/imageManifestV1';
+import { parseRawProgram, parsePatch, type RawEntry, type PatchEntry } from '../xml/rawprogram';
+import { classify } from '../model/types';
+import { sha256, PayloadHasher } from '../hash';
+import { decodeSparse, isSparse } from '../sparse/decode';
+import {
+  PARTICLE_IMAGE_SCHEMA,
+  type ParticleImageV1,
+  type ManifestPartition,
+  type ManifestOp,
+} from '../manifest/particleImageV1';
+import type { FormatKind, Group, Slot } from '../model/types';
+
+export interface ImportOptions {
+  /** signing profile recorded in the manifest (signature applied separately). */
+  signingProfile?: 'test' | 'prod' | 'none';
+  keyId?: string;
+  /** compute payload hashes (sha256 + payload_sha256). Default true. */
+  hashPayloads?: boolean;
+}
+
+const ZERO_RE = /(^|\/)(zero|zeros)[\w]*\.bin$/i;
+
+function readMap(path: string): Map<string, { signed: boolean; imageId?: string }> {
+  const m = new Map<string, { signed: boolean; imageId?: string }>();
+  if (!existsSync(path)) return m;
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const [file, signFlag, imageId] = t.split('\t');
+    if (file) m.set(file, { signed: signFlag === 'yes', imageId: imageId || undefined });
+  }
+  return m;
+}
+
+function partitionExtGuids(path: string): Map<string, { typeGuid?: string; sizeBytes?: number }> {
+  const m = new Map<string, { typeGuid?: string; sizeBytes?: number }>();
+  if (!existsSync(path)) return m;
+  const xml = readFileSync(path, 'utf8');
+  // <partition label="x" type="GUID" size_in_kb="N" .../>
+  const re = /<partition\b([^>]*)\/?>/g;
+  let mm: RegExpExecArray | null;
+  while ((mm = re.exec(xml))) {
+    const attrs = mm[1];
+    const label = /\blabel="([^"]*)"/.exec(attrs)?.[1];
+    if (!label) continue;
+    const typeGuid = /\btype="([^"]*)"/.exec(attrs)?.[1];
+    const kb = /\bsize_in_kb="([^"]*)"/.exec(attrs)?.[1];
+    m.set(label, { typeGuid, sizeBytes: kb ? Number(kb) * 1024 : undefined });
+  }
+  return m;
+}
+
+function hashPayload(dir: string, filename: string): { sha256: string; payloadSha256: string; uncompressedSize: number } | undefined {
+  const p = join(dir, filename);
+  if (!existsSync(p) || !statSync(p).isFile()) return undefined;
+  const buf = readFileSync(p);
+  const ph = new PayloadHasher();
+  let expanded = 0;
+  if (isSparse(buf)) {
+    for (const op of decodeSparse(buf)) {
+      if (op.kind === 'data') {
+        ph.update(op.data);
+        expanded += op.data.length;
+      } else {
+        ph.skip(op.length);
+        expanded += op.length;
+      }
+    }
+  } else {
+    ph.update(buf);
+    expanded = buf.length;
+  }
+  return { sha256: sha256(buf), payloadSha256: ph.digest(), uncompressedSize: expanded };
+}
+
+export function importFactoryDir(dir: string, opts: ImportOptions = {}): ParticleImageV1 {
+  const hashPayloadsFlag = opts.hashPayloads !== false;
+  const legacy = parseImageManifestV1(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+  const { platform, edl } = edlOf(legacy);
+
+  const rawEntries: RawEntry[] = [];
+  for (const f of edl.program_xml) rawEntries.push(...parseRawProgram(readFileSync(join(dir, f), 'utf8')));
+  const patchEntries: PatchEntry[] = [];
+  for (const f of edl.patch_xml) patchEntries.push(...parsePatch(readFileSync(join(dir, f), 'utf8')));
+
+  const guids = partitionExtGuids(join(dir, 'partition_ext.xml'));
+  const signMap = readMap(join(dir, 'image-map.tsv'));
+
+  // group raw entries by label, preserving first-seen order (= flash order)
+  const order: string[] = [];
+  const byLabel = new Map<string, RawEntry[]>();
+  for (const e of rawEntries) {
+    if (!byLabel.has(e.label)) {
+      byLabel.set(e.label, []);
+      order.push(e.label);
+    }
+    byLabel.get(e.label)!.push(e);
+  }
+
+  const partitions: ManifestPartition[] = [];
+  for (const label of order) {
+    const entries = byLabel.get(label)!;
+    const lun = entries[0].physicalPartitionNumber;
+    const { slot, role, group } = classify(label, lun);
+    const ops: ManifestOp[] = [];
+    const programChunks: { source: string; startSector: number; numSectors: number; fileSectorOffset?: number; sparse?: boolean }[] = [];
+
+    for (const e of entries) {
+      if (e.kind === 'erase') {
+        ops.push({ op: 'erase' });
+      } else if (e.kind === 'program') {
+        if (label === 'PrimaryGPT' || label === 'BackupGPT') {
+          if (e.filename) ops.push({ op: 'gpt', which: label === 'PrimaryGPT' ? 'primary' : 'backup', source: e.filename });
+        } else if (!e.filename) {
+          // reserve only — no payload, nothing written
+        } else if (ZERO_RE.test(e.filename)) {
+          ops.push({ op: 'zero', source: e.filename });
+        } else {
+          programChunks.push({
+            source: e.filename,
+            startSector: typeof e.startSector === 'number' ? e.startSector : 0,
+            numSectors: typeof e.numPartitionSectors === 'number' ? e.numPartitionSectors : 0,
+            fileSectorOffset: e.fileSectorOffset,
+            sparse: e.sparse,
+          });
+        }
+      }
+    }
+
+    if (programChunks.length === 1) {
+      const c = programChunks[0];
+      const op: ManifestOp = { op: 'program', source: c.source, sparse: c.sparse };
+      if (hashPayloadsFlag) {
+        const h = hashPayload(dir, c.source);
+        if (h) Object.assign(op, { sha256: h.sha256, payload_sha256: h.payloadSha256, uncompressed_size: h.uncompressedSize });
+      }
+      ops.push(op);
+    } else if (programChunks.length > 1) {
+      ops.push({ op: 'program', chunks: programChunks });
+    }
+
+    const sm = signMap.get(`${label}`) ?? (programChunks[0] ? signMap.get(programChunks[0].source) : undefined);
+    const g = guids.get(label) ?? guids.get(label.replace(/_[ab]$/, ''));
+    partitions.push({
+      label,
+      lun,
+      slot,
+      role,
+      group,
+      size: g?.sizeBytes,
+      type_guid: g?.typeGuid,
+      signed: sm?.signed || undefined,
+      image_id: sm?.imageId ?? null,
+      ops,
+    });
+  }
+
+  // attach GPT-header patches per LUN to that LUN's PrimaryGPT partition
+  if (patchEntries.length) {
+    const byLun = new Map<number, PatchEntry[]>();
+    for (const pe of patchEntries) {
+      const arr = byLun.get(pe.physicalPartitionNumber) ?? [];
+      arr.push(pe);
+      byLun.set(pe.physicalPartitionNumber, arr);
+    }
+    for (const [lun, patches] of byLun) {
+      const gptPart = partitions.find((p) => p.lun === lun && p.label === 'PrimaryGPT');
+      if (gptPart) {
+        gptPart.ops.push({
+          op: 'patch',
+          patches: patches.map((pe) => ({
+            startSector: pe.startSector,
+            byteOffset: pe.byteOffset,
+            sizeBytes: pe.sizeInBytes,
+            value: pe.value,
+            filename: pe.filename,
+            what: pe.what,
+          })),
+        });
+      }
+    }
+  }
+
+  const groups = buildGroups(partitions);
+  const slotsPresent = Array.from(new Set(partitions.map((p) => p.slot).filter((s): s is Exclude<Slot, 'none'> => s === 'a' || s === 'b')));
+  const emittable: FormatKind[] = ['factory', 'ota-image', 'ota-boot'];
+
+  return {
+    $schema: PARTICLE_IMAGE_SCHEMA,
+    schema_version: 1,
+    release_name: legacy.release_name,
+    version: legacy.version,
+    platform,
+    board: legacy.board,
+    region: legacy.region,
+    variant: legacy.variant,
+    distribution: legacy.distribution,
+    distribution_version: legacy.distribution_version,
+    sector_size: 4096,
+    firehose: edl.firehose,
+    format: { kind: 'factory', emittable, slots_present: slotsPresent, groups },
+    partitions,
+    signing: {
+      profile: opts.signingProfile ?? 'test',
+      key_id: opts.keyId,
+      algorithm: 'ed25519',
+      digest_algorithm: 'sha256',
+      canonicalization: 'jcs',
+    },
+  };
+}
+
+function buildGroups(partitions: ManifestPartition[]): Partial<Record<Group, string[]>> {
+  const groups: Partial<Record<Group, string[]>> = {};
+  for (const p of partitions) {
+    (groups[p.group] ??= []).push(p.label);
+  }
+  return groups;
+}
