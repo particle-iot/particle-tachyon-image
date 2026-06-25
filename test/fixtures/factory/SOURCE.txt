@@ -1,0 +1,2 @@
+Golden fixtures (real RoW 20.04 factory image, range-fetched from linux-dist.particle.io)
+zip: Tachyon_EMPAR03A06_BP10.001V02_Ubuntu20.04.003.51.004V02_factory.zip

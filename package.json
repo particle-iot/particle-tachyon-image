@@ -1,0 +1,38 @@
+{
+  "name": "@particle/tachyon-image",
+  "version": "0.0.1",
+  "description": "Shared library for Particle Tachyon system images: operation-graph model, particle_image_v1 + Qualcomm manifest/rawprogram/patch XML round-trip, ed25519 signing, sparse/chunk decode, format expansion, manifest-first zip, and validation. Consumed by tachyon-composer, particle-cli, particle-tachyon-ota, and the cloud server.",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "particle-image": "dist/bin/particle-image.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint \"src/**/*.ts\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepare": "npm run build"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^4.5.0",
+    "yauzl": "^3.2.0",
+    "yazl": "^3.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/yauzl": "^2.10.3",
+    "@types/yazl": "^2.4.5",
+    "typescript": "^5.5.0",
+    "vitest": "^2.1.0"
+  }
+}
