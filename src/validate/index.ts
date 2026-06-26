@@ -132,6 +132,7 @@ export function validateManifest(m: ParticleImageV1, opts: ValidateOptions = {})
       const groups = new Set(m.partitions.map((p) => p.group));
       const need: Record<FormatKind, string[]> = {
         factory: ['BOOT', 'FIRMWARE', 'A', 'B'],
+        factory_blank: ['BOOT', 'FIRMWARE', 'A', 'B', 'NVM'],
         'ota-image': ['A'],
         'ota-boot': ['BOOT', 'FIRMWARE', 'A'],
       };

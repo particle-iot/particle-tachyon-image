@@ -27,7 +27,7 @@ export type Group = 'BOOT' | 'FIRMWARE' | 'A' | 'B' | 'USER' | 'NVM' | 'OTHER';
 
 export type Compression = 'none' | 'gzip' | 'zstd';
 
-export type FormatKind = 'factory' | 'ota-image' | 'ota-boot';
+export type FormatKind = 'factory' | 'factory_blank' | 'ota-image' | 'ota-boot';
 
 /**
  * One contiguous chunk of a partition payload. The real factory writes the OS
@@ -36,6 +36,12 @@ export type FormatKind = 'factory' | 'ota-image' | 'ota-boot';
 export interface ChunkRef {
   /** Entry name (inside the zip) or filesystem path of the payload chunk. */
   source: string;
+  /**
+   * LUN this chunk is written to. Usually the partition's LUN, but some images
+   * write one payload to several LUNs (e.g. xbl to LUN1 and LUN2 for boot
+   * redundancy), so each chunk carries its own.
+   */
+  lun?: number;
   /** Absolute LBA (LUN-relative) where this chunk is written. */
   startSector: number;
   /** Number of sectors this chunk occupies on the partition. */
@@ -44,10 +50,14 @@ export interface ChunkRef {
   fileSectorOffset?: number;
   /** Android sparse image. */
   sparse?: boolean;
+  /** rawprogram partofsingleimage hint (consecutive chunks form one image). */
+  partofsingleimage?: boolean;
 }
 
 /** A GPT header/table patch directive (rawprogram patch*.xml <patch>). */
 export interface GptPatch {
+  /** LUN the patch targets (rawprogram physical_partition_number). */
+  physicalPartitionNumber?: number;
   /** May be a literal LBA or an expression, e.g. "NUM_DISK_SECTORS-5.". */
   startSector: number | string;
   byteOffset: number;

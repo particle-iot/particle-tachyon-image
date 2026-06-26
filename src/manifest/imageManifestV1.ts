@@ -10,6 +10,14 @@ export interface EdlTarget {
   firehose: string;
   program_xml: string[];
   patch_xml: string[];
+  /**
+   * UFS provisioning XML(s) that set the LUN geometry (bNumberLU + per-LUN size).
+   * Optional: legacy factory manifests omit it (provisioning was assumed done at
+   * manufacture). The new A/B layout changed the LUN geometry, so a `full`/factory
+   * flash must re-provision before programming — carried forward as
+   * particle_image_v1.provision.
+   */
+  provision_xml?: string[];
 }
 
 export interface ImageManifestV1 {

@@ -64,6 +64,9 @@ beforeAll(() => {
   writeFileSync(join(dir, 'zeros_1sector.bin'), Buffer.alloc(4096));
   writeFileSync(join(dir, 'gpt_main0.bin'), Buffer.alloc(24576));
   writeFileSync(join(dir, 'gpt_backup0.bin'), Buffer.alloc(20480));
+  // provisioning XML dropped in the tree by make_factory_img.sh but not referenced
+  // in manifest.json — must still be discovered and carried.
+  writeFileSync(join(dir, 'provision_ufs22.xml'), '<?xml version="1.0" ?>\n<data><ufs bNumberLU="0" /></data>\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -76,18 +79,34 @@ describe('importFactoryDir', () => {
     const sys = m.partitions.find((p) => p.label === 'system_a')!;
     expect(sys.role).toBe('system');
     expect(sys.slot).toBe('a');
-    expect(sys.ops[0]).toEqual({ op: 'erase' });
-    const prog = sys.ops.find((o) => o.op === 'program') as { op: 'program'; source?: string; payload_sha256?: string };
+    // erase now preserves its geometry so the rawprogram round-trips
+    expect(sys.ops[0]).toEqual({ op: 'erase', start_sector: 100, num_partition_sectors: 50 });
+    const prog = sys.ops.find((o) => o.op === 'program') as {
+      op: 'program';
+      source?: string;
+      payload_sha256?: string;
+      start_sector?: number;
+      num_partition_sectors?: number;
+    };
     expect(prog.source).toBe('system_a.img');
     expect(prog.payload_sha256).toBe(sha256(systemImg));
+    expect(prog.start_sector).toBe(100);
+    expect(prog.num_partition_sectors).toBe(2);
     expect(sys.type_guid).toBe('B921B045-1DF0-41C3-AF44-4C6F280D3FAE');
 
     const persist = m.partitions.find((p) => p.label === 'persist')!;
-    expect(persist.ops).toEqual([{ op: 'zero', source: 'zeros_1sector.bin' }]);
+    expect(persist.ops).toEqual([
+      { op: 'zero', source: 'zeros_1sector.bin', start_sector: 6, num_partition_sectors: 1, file_sector_offset: 0 },
+    ]);
 
     const gpt = m.partitions.find((p) => p.label === 'PrimaryGPT')!;
     expect(gpt.ops.some((o) => o.op === 'gpt')).toBe(true);
     expect(gpt.ops.some((o) => o.op === 'patch')).toBe(true);
+  });
+
+  it('discovers an unreferenced provisioning XML and carries it', () => {
+    const m = importFactoryDir(dir);
+    expect(m.provision).toBe('provision_ufs22.xml');
   });
 
   it('records the firehose and is hashed deterministically', () => {

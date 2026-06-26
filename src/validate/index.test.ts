@@ -63,4 +63,13 @@ describe('validateManifest', () => {
     const r = validateManifest(m);
     expect(r.checks.find((c) => c.name === 'groups-present')!.ok).toBe(false);
   });
+
+  it('flags a factory_blank-emittable archive that carries no NVM to blank', () => {
+    const m = factory();
+    m.format.emittable = ['factory', 'factory_blank'];
+    m.partitions = m.partitions.filter((p) => p.group !== 'NVM');
+    const r = validateManifest(m);
+    expect(r.checks.find((c) => c.name === 'emittable')!.ok).toBe(false);
+    expect(r.checks.find((c) => c.name === 'emittable')!.errors.join()).toMatch(/factory_blank.*NVM/);
+  });
 });

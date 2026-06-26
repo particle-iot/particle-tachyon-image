@@ -7,6 +7,7 @@ export * from './signing/sign';
 export * from './hash';
 export * from './sparse/decode';
 export * from './format/expand';
+export * from './emit/rawprogramFromManifest';
 export * from './zip';
 export * from './validate';
 export * from './import/factoryDir';

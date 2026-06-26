@@ -3,7 +3,7 @@
  * particle-image — thin CLI over @particle/tachyon-image.
  *
  *   particle-image generate --factory-dir <dir> --out <zip>
- *       [--emit factory|ota-image|ota-boot] [--slot a|b] [--include-userdata]
+ *       [--emit factory|factory_blank|ota-image|ota-boot] [--slot a|b] [--include-userdata]
  *       [--sign-profile test|prod|none] [--key <ed25519-private.pem>]
  *
  *   particle-image validate <image.zip | factory-dir> [--public-key <pem>]
@@ -49,6 +49,9 @@ function collectPayloads(manifest: ParticleImageV1, dir: string): PayloadEntry[]
       else if (op.op === 'gpt') names.add(op.source);
     }
   }
+  // The UFS provisioning XML is not a partition op but must travel in the image
+  // so a `factory` flash can re-provision the LUN geometry before programming.
+  if (manifest.provision) names.add(manifest.provision);
   const payloads: PayloadEntry[] = [];
   for (const name of names) {
     const path = join(dir, name);
