@@ -49,6 +49,9 @@ function collectPayloads(manifest: ParticleImageV1, dir: string): PayloadEntry[]
       else if (op.op === 'gpt') names.add(op.source);
     }
   }
+  // The UFS provisioning XML is not a partition op but must travel in the image
+  // so a `factory` flash can re-provision the LUN geometry before programming.
+  if (manifest.provision) names.add(manifest.provision);
   const payloads: PayloadEntry[] = [];
   for (const name of names) {
     const path = join(dir, name);

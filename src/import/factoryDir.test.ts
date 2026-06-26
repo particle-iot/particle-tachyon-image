@@ -64,6 +64,9 @@ beforeAll(() => {
   writeFileSync(join(dir, 'zeros_1sector.bin'), Buffer.alloc(4096));
   writeFileSync(join(dir, 'gpt_main0.bin'), Buffer.alloc(24576));
   writeFileSync(join(dir, 'gpt_backup0.bin'), Buffer.alloc(20480));
+  // provisioning XML dropped in the tree by make_factory_img.sh but not referenced
+  // in manifest.json — must still be discovered and carried.
+  writeFileSync(join(dir, 'provision_ufs22.xml'), '<?xml version="1.0" ?>\n<data><ufs bNumberLU="0" /></data>\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -99,6 +102,11 @@ describe('importFactoryDir', () => {
     const gpt = m.partitions.find((p) => p.label === 'PrimaryGPT')!;
     expect(gpt.ops.some((o) => o.op === 'gpt')).toBe(true);
     expect(gpt.ops.some((o) => o.op === 'patch')).toBe(true);
+  });
+
+  it('discovers an unreferenced provisioning XML and carries it', () => {
+    const m = importFactoryDir(dir);
+    expect(m.provision).toBe('provision_ufs22.xml');
   });
 
   it('records the firehose and is hashed deterministically', () => {

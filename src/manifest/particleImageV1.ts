@@ -99,6 +99,14 @@ export interface ParticleImageV1 {
   distribution_version?: string;
   sector_size: number;
   firehose?: string;
+  /**
+   * UFS provisioning XML carried in the image (e.g. "provision_ufs22.xml"), set
+   * when the archive can re-provision the device's LUN geometry. A consumer
+   * applies it (one qdl session, NO --finalize-provisioning unless the XML sets
+   * bConfigDescrLock=1) BEFORE programming, then flashes — required because the
+   * A/B layout changed the LUN count/sizes vs older factory images.
+   */
+  provision?: string;
   format: {
     kind: FormatKind;
     emittable: FormatKind[];

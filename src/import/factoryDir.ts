@@ -8,7 +8,7 @@
  * hashes payload files that are present. The result is the single source of truth
  * the emitter writes into the manifest-first zip.
  */
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseImageManifestV1, edlOf } from '../manifest/imageManifestV1';
 import { parseRawProgram, parsePatch, type RawEntry, type PatchEntry } from '../xml/rawprogram';
@@ -98,6 +98,17 @@ export function importFactoryDir(dir: string, opts: ImportOptions = {}): Particl
   const hashPayloadsFlag = opts.hashPayloads !== false;
   const legacy = parseImageManifestV1(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   const { platform, edl } = edlOf(legacy);
+
+  // UFS provisioning XML: prefer an explicit edl.provision_xml reference, else
+  // discover one by convention (make_factory_img.sh drops provision_ufs22.xml in
+  // the tree but older manifests don't reference it). qdl accepts a single
+  // provisioning XML; carry the first.
+  const provision = ((): string | undefined => {
+    const referenced = edl.provision_xml?.find((f) => existsSync(join(dir, f)));
+    if (referenced) return referenced;
+    const found = readdirSync(dir).find((f) => /^provision.*\.xml$/i.test(f));
+    return found;
+  })();
 
   const rawEntries: RawEntry[] = [];
   for (const f of edl.program_xml) rawEntries.push(...parseRawProgram(readFileSync(join(dir, f), 'utf8')));
@@ -250,6 +261,7 @@ export function importFactoryDir(dir: string, opts: ImportOptions = {}): Particl
     distribution_version: legacy.distribution_version,
     sector_size: 4096,
     firehose: edl.firehose,
+    ...(provision ? { provision } : {}),
     format: { kind: 'factory', emittable, slots_present: slotsPresent, groups },
     partitions,
     signing: {
