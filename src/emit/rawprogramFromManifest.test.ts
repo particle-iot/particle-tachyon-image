@@ -110,4 +110,42 @@ describe('toRawProgram (manifest -> rawprogram)', () => {
     const entries = parseRawProgram(toRawProgram(view).program);
     expect(entries.map((e) => e.filename)).toEqual(['zeros_1sector.bin']);
   });
+
+  it('writes a multi-LUN program chunk to each LUN, and reserve as filename=""', () => {
+    const view: any = {
+      sector_size: 4096,
+      partitions: [
+        // xbl written redundantly to LUN1 and LUN2
+        {
+          label: 'xbl_a', lun: 1, slot: 'a', role: 'boot', group: 'BOOT',
+          ops: [{ op: 'program', chunks: [
+            { source: 'xbl.elf', startSector: 6, numSectors: 901 },
+            { source: 'xbl.elf', lun: 2, startSector: 6, numSectors: 901 },
+          ] }],
+        },
+        // a reserved (no-payload) partition
+        { label: 'xbl_b', lun: 1, slot: 'b', role: 'boot', group: 'BOOT', ops: [{ op: 'reserve', start_sector: 1035, num_partition_sectors: 901 }] },
+      ],
+    };
+    const entries = parseRawProgram(toRawProgram(view).program);
+    const xblA = entries.filter((e) => e.label === 'xbl_a');
+    expect(xblA.map((e) => e.physicalPartitionNumber).sort()).toEqual([1, 2]);
+    const xblB = entries.find((e) => e.label === 'xbl_b')!;
+    expect(xblB.filename).toBe('');
+    expect(xblB.startSector).toBe(1035);
+  });
+
+  it('erase ops become <erase> entries on the right LUN', () => {
+    const view: any = {
+      sector_size: 4096,
+      partitions: [
+        { label: 'system_b', lun: 0, slot: 'b', role: 'system', group: 'B', ops: [{ op: 'erase', start_sector: 3407878, num_partition_sectors: 3145728 }] },
+        { label: 'xbl_b', lun: 1, slot: 'b', role: 'boot', group: 'BOOT', ops: [{ op: 'erase', lun: 2, start_sector: 1035, num_partition_sectors: 901 }] },
+      ],
+    };
+    const entries = parseRawProgram(toRawProgram(view).program);
+    expect(entries.every((e) => e.kind === 'erase')).toBe(true);
+    expect(entries.find((e) => e.label === 'system_b')!.numPartitionSectors).toBe(3145728);
+    expect(entries.find((e) => e.label === 'xbl_b')!.physicalPartitionNumber).toBe(2);
+  });
 });

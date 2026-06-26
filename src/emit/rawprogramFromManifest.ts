@@ -48,7 +48,7 @@ export function toRawProgram(view: ParticleImageV1): RawProgramArtifacts {
               program.push({
                 kind: 'program',
                 label: p.label,
-                physicalPartitionNumber: p.lun,
+                physicalPartitionNumber: c.lun ?? p.lun,
                 startSector: c.startSector,
                 numPartitionSectors: c.numSectors,
                 sectorSizeInBytes: sectorSize,
@@ -78,7 +78,7 @@ export function toRawProgram(view: ParticleImageV1): RawProgramArtifacts {
           program.push({
             kind: 'program',
             label: p.label,
-            physicalPartitionNumber: p.lun,
+            physicalPartitionNumber: op.lun ?? p.lun,
             startSector: op.start_sector ?? 0,
             numPartitionSectors: op.num_partition_sectors ?? 0,
             sectorSizeInBytes: sectorSize,
@@ -86,11 +86,24 @@ export function toRawProgram(view: ParticleImageV1): RawProgramArtifacts {
             fileSectorOffset: op.file_sector_offset,
           });
           break;
+        case 'reserve':
+          // declared-but-no-payload: emit a filename="" program entry so the
+          // rawprogram round-trips; qdl performs no write for it.
+          program.push({
+            kind: 'program',
+            label: p.label,
+            physicalPartitionNumber: op.lun ?? p.lun,
+            startSector: op.start_sector ?? 0,
+            numPartitionSectors: op.num_partition_sectors ?? 0,
+            sectorSizeInBytes: sectorSize,
+            filename: '',
+          });
+          break;
         case 'erase':
           program.push({
             kind: 'erase',
             label: p.label,
-            physicalPartitionNumber: p.lun,
+            physicalPartitionNumber: op.lun ?? p.lun,
             startSector: op.start_sector ?? 0,
             numPartitionSectors: op.num_partition_sectors ?? 0,
             sectorSizeInBytes: sectorSize,

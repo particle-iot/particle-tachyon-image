@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { expand } from './expand';
+import { expand, eraseSlotView } from './expand';
 import type { ParticleImageV1, ManifestPartition } from '../manifest/particleImageV1';
 
 function p(label: string, group: ManifestPartition['group'], slot: ManifestPartition['slot']): ManifestPartition {
@@ -51,6 +51,21 @@ describe('format expand', () => {
 
   it('factory_blank needs no slot', () => {
     expect(() => expand(manifest(), { kind: 'factory_blank' })).not.toThrow();
+  });
+
+  it('factory programs slot A and erases slot B', () => {
+    const m = expand(manifest(), { kind: 'factory' });
+    expect(opsOf(m, 'system_a')).toEqual([{ op: 'program', source: 'system_a.img' }]);
+    expect(opsOf(m, 'system_b')).toEqual([{ op: 'erase' }]);
+    expect(opsOf(m, 'xbl_b')).toEqual([{ op: 'erase' }]);
+    expect(opsOf(m, 'uefi_b')).toEqual([{ op: 'erase' }]);
+  });
+
+  it('eraseSlotView keeps only the chosen slot, all erased', () => {
+    const m = eraseSlotView(manifest(), 'b');
+    expect(m.partitions.map((p) => p.label).sort()).toEqual(['efi_b', 'system_b', 'uefi_b', 'xbl_b']);
+    expect(m.partitions.every((p) => p.ops.length > 0 && p.ops.every((o) => o.op === 'erase'))).toBe(true);
+    expect(m.format.slots_present).toEqual(['b']);
   });
 
   it('ota-image slot a = only system_a + efi_a', () => {

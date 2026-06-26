@@ -4,11 +4,13 @@
  * expansion produces the smaller `ota-image` / `ota-boot` views, or the
  * NV-handling `factory` / `factory_blank` views.
  *
- *  - factory       : every partition, but NV (modem calibration / IMEI / nvdata)
- *                    is left UNTOUCHED — any destructive op on an NVM-group
- *                    partition is stripped, so a full reflash preserves NV.
- *  - factory_blank : every partition, and every NVM partition is BLANKED (an
- *                    `erase` op is ensured) — a factory-fresh wipe. Hidden/rare.
+ *  Both factory variants PROGRAM slot A (+ shared firmware/GPT) and ERASE slot B,
+ *  shipping a device with A active and B clean for the first OTA-to-B. They differ
+ *  only in NV (modem calibration / IMEI / nvdata):
+ *  - factory       : NV is PRESERVED (destructive ops on NVM partitions stripped),
+ *                    so a full reflash keeps an already-provisioned modem.
+ *  - factory_blank : NV is BLANKED (NVM partitions erased) — a factory-fresh wipe.
+ *                    Hidden/rare.
  *  - ota-image     : just the chosen slot's OS (group A or B = efi_<slot>+system_<slot>).
  *  - ota-boot      : all BOOT + FIRMWARE (both slots) + the chosen slot's OS;
  *                    USER (userdata/persist) only if includeUserdata.
@@ -50,20 +52,65 @@ function keep(p: ManifestPartition, opts: ExpandOpts): boolean {
 }
 
 /**
- * Apply the NV policy to a kept partition. Only NVM-group partitions are
- * affected; everything else passes through untouched.
- *   - factory       : strip destructive ops (NV is preserved across a reflash).
- *   - factory_blank  : ensure an `erase` op (NV is wiped on a factory-fresh board).
+ * Turn a partition's ops into the erase ops that blank the same on-disk regions
+ * (one per LUN/region, de-duplicated). Used to wipe slot B and, for
+ * factory_blank, NV. Regions with no known geometry collapse to a bare erase.
  */
-function applyNvPolicy(p: ManifestPartition, kind: FormatKind): ManifestPartition {
-  if (p.group !== 'NVM') return p;
-  if (kind === 'factory') {
+function eraseOpsFor(p: ManifestPartition): ManifestOp[] {
+  const out: ManifestOp[] = [];
+  const seen = new Set<string>();
+  const add = (lun?: number, start?: number | string, num?: number | string) => {
+    const key = `${lun ?? ''}|${start ?? ''}|${num ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ op: 'erase', lun, start_sector: start, num_partition_sectors: num });
+  };
+  for (const op of p.ops) {
+    if (op.op === 'program' && op.chunks && op.chunks.length) {
+      for (const c of op.chunks) add(c.lun, c.startSector, c.numSectors);
+    } else if (op.op === 'program') {
+      add(undefined, op.start_sector, op.num_partition_sectors);
+    } else if (op.op === 'reserve' || op.op === 'zero' || op.op === 'erase') {
+      add(op.lun, op.start_sector, op.num_partition_sectors);
+    }
+    // gpt/patch never appear on a slotted (A/B) partition; ignore.
+  }
+  return out;
+}
+
+/**
+ * Apply the whole-image (factory / factory_blank) policy to a kept partition:
+ *   - NVM         : preserved (factory) or blanked (factory_blank).
+ *   - slot B      : erased — the inactive slot ships clean, populated by OTA-to-B.
+ *   - everything  : passed through (slot A + shared firmware/GPT are programmed).
+ * Non-factory kinds pass through unchanged.
+ */
+function applyFactoryPolicy(p: ManifestPartition, kind: FormatKind): ManifestPartition {
+  if (kind !== 'factory' && kind !== 'factory_blank') return p;
+  if (p.group === 'NVM') {
+    if (kind === 'factory_blank') return { ...p, ops: eraseOpsFor(p) };
     return { ...p, ops: p.ops.filter((o) => !DESTRUCTIVE_OPS.has(o.op)) };
   }
-  if (kind === 'factory_blank') {
-    return p.ops.some((o) => o.op === 'erase') ? p : { ...p, ops: [...p.ops, { op: 'erase' }] };
-  }
+  if (p.slot === 'b') return { ...p, ops: eraseOpsFor(p) };
   return p;
+}
+
+/**
+ * Build a view that ERASES one slot: every partition belonging to slot A or B
+ * (its OS, boot and firmware) turned into erase ops over the same regions, with
+ * shared/NV/other partitions dropped. Used by `tachyon update --mode erase
+ * --slot a|b` to wipe an inactive (or misbehaving) slot without touching the
+ * other one. Geometry-only — no payloads are referenced.
+ */
+export function eraseSlotView(manifest: ParticleImageV1, slot: 'a' | 'b'): ParticleImageV1 {
+  const partitions = manifest.partitions
+    .filter((p) => p.slot === slot)
+    .map((p) => ({ ...p, ops: eraseOpsFor(p) }));
+  return {
+    ...manifest,
+    format: { ...manifest.format, slots_present: [slot] },
+    partitions,
+  };
 }
 
 export function expand(manifest: ParticleImageV1, opts: ExpandOpts): ParticleImageV1 {
@@ -81,7 +128,7 @@ export function expand(manifest: ParticleImageV1, opts: ExpandOpts): ParticleIma
 
   const partitions = manifest.partitions
     .filter((p) => keep(p, opts))
-    .map((p) => applyNvPolicy(p, opts.kind));
+    .map((p) => applyFactoryPolicy(p, opts.kind));
   const slots: Slot[] = wholeImage ? manifest.format.slots_present : [opts.slot!];
 
   return {

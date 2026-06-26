@@ -129,9 +129,13 @@ export function importFactoryDir(dir: string, opts: ImportOptions = {}): Particl
     // multi-chunk ops project down to ChunkRef.
     const programEntries: RawEntry[] = [];
 
+    // LUN to record on an op: only when it differs from the partition's own LUN
+    // (e.g. xbl written redundantly to LUN1 and LUN2).
+    const opLun = (e: RawEntry): number | undefined => (e.physicalPartitionNumber === lun ? undefined : e.physicalPartitionNumber);
+
     for (const e of entries) {
       if (e.kind === 'erase') {
-        ops.push({ op: 'erase', start_sector: e.startSector, num_partition_sectors: e.numPartitionSectors });
+        ops.push({ op: 'erase', lun: opLun(e), start_sector: e.startSector, num_partition_sectors: e.numPartitionSectors });
       } else if (e.kind === 'program') {
         if (label === 'PrimaryGPT' || label === 'BackupGPT') {
           if (e.filename) {
@@ -144,11 +148,14 @@ export function importFactoryDir(dir: string, opts: ImportOptions = {}): Particl
             });
           }
         } else if (!e.filename) {
-          // reserve only — no payload, nothing written
+          // reserve: declared in the GPT but no payload. Retain its geometry so a
+          // slot can be blanked (erased) on demand; inert otherwise.
+          ops.push({ op: 'reserve', lun: opLun(e), start_sector: e.startSector, num_partition_sectors: e.numPartitionSectors });
         } else if (ZERO_RE.test(e.filename)) {
           ops.push({
             op: 'zero',
             source: e.filename,
+            lun: opLun(e),
             start_sector: e.startSector,
             num_partition_sectors: e.numPartitionSectors,
             file_sector_offset: e.fileSectorOffset,
@@ -180,6 +187,7 @@ export function importFactoryDir(dir: string, opts: ImportOptions = {}): Particl
         op: 'program',
         chunks: programEntries.map((e) => ({
           source: e.filename,
+          lun: opLun(e),
           startSector: typeof e.startSector === 'number' ? e.startSector : 0,
           numSectors: typeof e.numPartitionSectors === 'number' ? e.numPartitionSectors : 0,
           fileSectorOffset: e.fileSectorOffset,

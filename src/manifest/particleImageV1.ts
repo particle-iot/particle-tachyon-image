@@ -44,10 +44,11 @@ export type ManifestOp =
       sha256?: string;
       payload_sha256?: string;
     }
-  | { op: 'erase'; start_sector?: SectorValue; num_partition_sectors?: SectorValue }
+  | { op: 'erase'; lun?: number; start_sector?: SectorValue; num_partition_sectors?: SectorValue }
   | {
       op: 'zero';
       source?: string;
+      lun?: number;
       start_sector?: SectorValue;
       num_partition_sectors?: SectorValue;
       file_sector_offset?: number;
@@ -56,6 +57,15 @@ export type ManifestOp =
       op: 'gpt';
       which: 'primary' | 'backup';
       source: string;
+      start_sector?: SectorValue;
+      num_partition_sectors?: SectorValue;
+    }
+  | {
+      // A partition that exists in the GPT but carries no payload (rawprogram
+      // entry with filename=""). Inert on flash (qdl skips it), but its geometry
+      // is retained so a slot can be erased on demand.
+      op: 'reserve';
+      lun?: number;
       start_sector?: SectorValue;
       num_partition_sectors?: SectorValue;
     }

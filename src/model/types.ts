@@ -36,6 +36,12 @@ export type FormatKind = 'factory' | 'factory_blank' | 'ota-image' | 'ota-boot';
 export interface ChunkRef {
   /** Entry name (inside the zip) or filesystem path of the payload chunk. */
   source: string;
+  /**
+   * LUN this chunk is written to. Usually the partition's LUN, but some images
+   * write one payload to several LUNs (e.g. xbl to LUN1 and LUN2 for boot
+   * redundancy), so each chunk carries its own.
+   */
+  lun?: number;
   /** Absolute LBA (LUN-relative) where this chunk is written. */
   startSector: number;
   /** Number of sectors this chunk occupies on the partition. */
