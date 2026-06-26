@@ -79,25 +79,27 @@ function eraseOpsFor(p: ManifestPartition): ManifestOp[] {
 }
 
 /**
- * Blank slot B by turning the partitions the factory would otherwise COPY into A
- * (their `program`/`zero` ops) into erases, while leaving partitions the factory
- * only RESERVES (no payload) untouched — i.e. exactly as the stock factory image
- * treats them. This keeps B's OS from shipping as a stale copy of A, and avoids
- * erasing the small reserved partitions on the dedicated UFS boot LUNs (LUN1/2),
- * which the firehose cannot erase at the LUN tail. Reserved B partitions are
- * later skipped by the planner (qdl writes nothing for them), matching stock.
+ * Clear slot B by turning the partitions the factory would otherwise COPY into A
+ * (their `program`/`zero` ops) into RESERVE ops, and leaving already-reserved B
+ * partitions untouched. The inactive slot ships declared-but-unwritten (no stale
+ * copy of A) and is populated by the first OTA-to-B.
+ *
+ * We deliberately reserve rather than erase: a large firehose `erase` of the 12GB
+ * system_b leaves the UFS device busy and the next big write (the NON-HLOS modem
+ * image, core_nhlos_a) times out. Reserving keeps the flow identical to the stock
+ * factory image minus the slot-B OS copy, which programs reliably.
  */
 function blankSlotB(p: ManifestPartition): ManifestPartition {
   const ops: ManifestOp[] = [];
   for (const op of p.ops) {
     if (op.op === 'program' && op.chunks && op.chunks.length) {
-      for (const c of op.chunks) ops.push({ op: 'erase', lun: c.lun, start_sector: c.startSector, num_partition_sectors: c.numSectors });
+      for (const c of op.chunks) ops.push({ op: 'reserve', lun: c.lun, start_sector: c.startSector, num_partition_sectors: c.numSectors });
     } else if (op.op === 'program') {
-      ops.push({ op: 'erase', start_sector: op.start_sector, num_partition_sectors: op.num_partition_sectors });
+      ops.push({ op: 'reserve', start_sector: op.start_sector, num_partition_sectors: op.num_partition_sectors });
     } else if (op.op === 'zero') {
-      ops.push({ op: 'erase', lun: op.lun, start_sector: op.start_sector, num_partition_sectors: op.num_partition_sectors });
+      ops.push({ op: 'reserve', lun: op.lun, start_sector: op.start_sector, num_partition_sectors: op.num_partition_sectors });
     } else {
-      ops.push(op); // reserve / erase: leave as-is (reserved B partitions stay inert)
+      ops.push(op); // already reserve / erase: leave as-is
     }
   }
   return { ...p, ops };

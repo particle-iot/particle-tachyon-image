@@ -28,13 +28,8 @@ export interface RawProgramArtifacts {
   patch: string;
 }
 
-/**
- * Map a manifest view's partition ops to a single combined rawprogram XML plus a
- * patch XML. Entries are emitted in manifest order (which preserves factory flash
- * order: GPTs first, then per-LUN payloads), each carrying its own LUN so a single
- * combined file is unambiguous.
- */
-export function toRawProgram(view: ParticleImageV1): RawProgramArtifacts {
+/** Lower-level: project a manifest view to flat RawEntry[]/PatchEntry[] (qdl-ready). */
+function buildEntries(view: ParticleImageV1): { program: RawEntry[]; patches: PatchEntry[] } {
   const sectorSize = view.sector_size || 4096;
   const program: RawEntry[] = [];
   const patches: PatchEntry[] = [];
@@ -149,5 +144,40 @@ export function toRawProgram(view: ParticleImageV1): RawProgramArtifacts {
     }
   }
 
+  return { program, patches };
+}
+
+export function toRawProgram(view: ParticleImageV1): RawProgramArtifacts {
+  const { program, patches } = buildEntries(view);
   return { program: buildRawProgram(program), patch: buildPatch(patches) };
+}
+
+const gptRank = (e: RawEntry) => (e.label === 'PrimaryGPT' ? 1 : e.label === 'BackupGPT' ? 2 : 0);
+
+export interface PerLunArtifacts {
+  lun: number;
+  program: string;
+  patch: string;
+}
+
+/**
+ * Emit one rawprogram (+ patch) per LUN, matching the stock factory layout that
+ * qdl flashes reliably: LUNs are written sequentially, and within each LUN the
+ * partition DATA is written first and the GPT (PrimaryGPT then BackupGPT) last.
+ * Our single-combined rawprogram instead rewrote every GPT mid-stream and churned
+ * LUN switches, which wedged the firehose on the NON-HLOS modem write — so the
+ * device-write path uses this per-LUN form.
+ */
+export function toRawProgramPerLun(view: ParticleImageV1): PerLunArtifacts[] {
+  const { program, patches } = buildEntries(view);
+  const luns = Array.from(new Set([...program.map((e) => e.physicalPartitionNumber), ...patches.map((p) => p.physicalPartitionNumber)])).sort((a, b) => a - b);
+  const out: PerLunArtifacts[] = [];
+  for (const lun of luns) {
+    const entries = program.filter((e) => e.physicalPartitionNumber === lun);
+    // stable sort: data entries keep their order, GPT entries move to the end.
+    const ordered = entries.map((e, i) => ({ e, i })).sort((a, b) => gptRank(a.e) - gptRank(b.e) || a.i - b.i).map((x) => x.e);
+    const lunPatches = patches.filter((p) => p.physicalPartitionNumber === lun);
+    out.push({ lun, program: buildRawProgram(ordered), patch: buildPatch(lunPatches) });
+  }
+  return out;
 }

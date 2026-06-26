@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { importFactoryDir } from '../import/factoryDir';
-import { toRawProgram } from './rawprogramFromManifest';
+import { toRawProgram, toRawProgramPerLun } from './rawprogramFromManifest';
 import { parseRawProgram, parsePatch, type RawEntry, type PatchEntry } from '../xml/rawprogram';
 
 // A small but representative factory tree: erase + single-source program + zero +
@@ -133,6 +133,27 @@ describe('toRawProgram (manifest -> rawprogram)', () => {
     const xblB = entries.find((e) => e.label === 'xbl_b')!;
     expect(xblB.filename).toBe('');
     expect(xblB.startSector).toBe(1035);
+  });
+
+  it('per-LUN emission groups by LUN and writes data before GPT', () => {
+    const view: any = {
+      sector_size: 4096,
+      partitions: [
+        { label: 'system_a', lun: 0, slot: 'a', role: 'system', group: 'A', ops: [{ op: 'program', source: 'rootfs.ext4', start_sector: 262150, num_partition_sectors: 100 }] },
+        { label: 'PrimaryGPT', lun: 0, slot: 'none', role: 'gpt', group: 'OTHER', ops: [
+          { op: 'gpt', which: 'primary', source: 'gpt_main0.bin', start_sector: 0, num_partition_sectors: 6 },
+          { op: 'gpt', which: 'primary', source: 'gpt_main4.bin', start_sector: 0, num_partition_sectors: 6 },
+        ] },
+        { label: 'uefi_a', lun: 4, slot: 'a', role: 'firmware', group: 'FIRMWARE', ops: [{ op: 'program', source: 'uefi.elf', start_sector: 17094, num_partition_sectors: 1280 }] },
+      ],
+    };
+    const perLun = toRawProgramPerLun(view);
+    expect(perLun.map((x) => x.lun)).toEqual([0, 4]);
+    const lun0 = parseRawProgram(perLun.find((x) => x.lun === 0)!.program);
+    // data (system_a) comes before the GPT entry on the same LUN
+    expect(lun0.map((e) => e.label)).toEqual(['system_a', 'PrimaryGPT']);
+    const lun4 = parseRawProgram(perLun.find((x) => x.lun === 4)!.program);
+    expect(lun4.map((e) => e.filename)).toEqual(['uefi.elf', 'gpt_main4.bin']);
   });
 
   it('erase ops become <erase> entries on the right LUN', () => {
