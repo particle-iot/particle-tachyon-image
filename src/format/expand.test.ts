@@ -53,12 +53,23 @@ describe('format expand', () => {
     expect(() => expand(manifest(), { kind: 'factory_blank' })).not.toThrow();
   });
 
-  it('factory programs slot A and erases slot B', () => {
+  it('factory programs slot A and erases the slot-B copies', () => {
     const m = expand(manifest(), { kind: 'factory' });
     expect(opsOf(m, 'system_a')).toEqual([{ op: 'program', source: 'system_a.img' }]);
     expect(opsOf(m, 'system_b')).toEqual([{ op: 'erase' }]);
     expect(opsOf(m, 'xbl_b')).toEqual([{ op: 'erase' }]);
     expect(opsOf(m, 'uefi_b')).toEqual([{ op: 'erase' }]);
+  });
+
+  it('factory leaves a RESERVED slot-B partition inert (not erased)', () => {
+    // reserved boot/firmware B partitions (no payload) must stay reserve so we
+    // do not attempt the firehose erase that fails at the boot-LUN tail.
+    const m = {
+      ...manifest(),
+      partitions: [{ label: 'xbl_config_b', lun: 1, slot: 'b' as const, role: 'boot' as const, group: 'BOOT' as const, ops: [{ op: 'reserve' as const, start_sector: 1936, num_partition_sectors: 128 }] }],
+    };
+    const out = expand(m, { kind: 'factory' });
+    expect(out.partitions[0].ops).toEqual([{ op: 'reserve', start_sector: 1936, num_partition_sectors: 128 }]);
   });
 
   it('eraseSlotView keeps only the chosen slot, all erased', () => {

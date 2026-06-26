@@ -139,5 +139,15 @@ export function toRawProgram(view: ParticleImageV1): RawProgramArtifacts {
     }
   }
 
+  // qdl's program-tag parser expects every entry to carry file_sector_offset and
+  // size_in_KB (the factory ptool always emits them); fill the derivable defaults
+  // so a reconstructed rawprogram is accepted exactly like the original.
+  for (const e of program) {
+    if (e.fileSectorOffset === undefined) e.fileSectorOffset = 0;
+    if (e.sizeKB === undefined && typeof e.numPartitionSectors === 'number') {
+      e.sizeKB = (e.numPartitionSectors * sectorSize) / 1024;
+    }
+  }
+
   return { program: buildRawProgram(program), patch: buildPatch(patches) };
 }

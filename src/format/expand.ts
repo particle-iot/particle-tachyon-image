@@ -79,9 +79,34 @@ function eraseOpsFor(p: ManifestPartition): ManifestOp[] {
 }
 
 /**
+ * Blank slot B by turning the partitions the factory would otherwise COPY into A
+ * (their `program`/`zero` ops) into erases, while leaving partitions the factory
+ * only RESERVES (no payload) untouched — i.e. exactly as the stock factory image
+ * treats them. This keeps B's OS from shipping as a stale copy of A, and avoids
+ * erasing the small reserved partitions on the dedicated UFS boot LUNs (LUN1/2),
+ * which the firehose cannot erase at the LUN tail. Reserved B partitions are
+ * later skipped by the planner (qdl writes nothing for them), matching stock.
+ */
+function blankSlotB(p: ManifestPartition): ManifestPartition {
+  const ops: ManifestOp[] = [];
+  for (const op of p.ops) {
+    if (op.op === 'program' && op.chunks && op.chunks.length) {
+      for (const c of op.chunks) ops.push({ op: 'erase', lun: c.lun, start_sector: c.startSector, num_partition_sectors: c.numSectors });
+    } else if (op.op === 'program') {
+      ops.push({ op: 'erase', start_sector: op.start_sector, num_partition_sectors: op.num_partition_sectors });
+    } else if (op.op === 'zero') {
+      ops.push({ op: 'erase', lun: op.lun, start_sector: op.start_sector, num_partition_sectors: op.num_partition_sectors });
+    } else {
+      ops.push(op); // reserve / erase: leave as-is (reserved B partitions stay inert)
+    }
+  }
+  return { ...p, ops };
+}
+
+/**
  * Apply the whole-image (factory / factory_blank) policy to a kept partition:
  *   - NVM         : preserved (factory) or blanked (factory_blank).
- *   - slot B      : erased — the inactive slot ships clean, populated by OTA-to-B.
+ *   - slot B      : OS/copies erased, reserved partitions left inert (see blankSlotB).
  *   - everything  : passed through (slot A + shared firmware/GPT are programmed).
  * Non-factory kinds pass through unchanged.
  */
@@ -91,7 +116,7 @@ function applyFactoryPolicy(p: ManifestPartition, kind: FormatKind): ManifestPar
     if (kind === 'factory_blank') return { ...p, ops: eraseOpsFor(p) };
     return { ...p, ops: p.ops.filter((o) => !DESTRUCTIVE_OPS.has(o.op)) };
   }
-  if (p.slot === 'b') return { ...p, ops: eraseOpsFor(p) };
+  if (p.slot === 'b') return blankSlotB(p);
   return p;
 }
 
